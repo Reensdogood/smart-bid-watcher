@@ -407,8 +407,8 @@ class MainWindow(QMainWindow):
         try:
             self.config_store.save(config)
             saved = self.config_store.load()
-            if saved.g2b_api_key != config.g2b_api_key:
-                raise OSError("저장 후 인증키 검증에 실패했습니다.")
+            if saved.to_dict() != config.to_dict():
+                raise OSError("저장 후 설정 전체 검증에 실패했습니다.")
         except OSError as exc:
             QMessageBox.critical(self, "설정 저장 실패", str(exc))
             return False

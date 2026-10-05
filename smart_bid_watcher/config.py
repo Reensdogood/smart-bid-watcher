@@ -32,8 +32,15 @@ class ConfigStore:
     def save(self, config: AppConfig) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(config.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        expected = config.to_dict()
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(expected, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
         temporary.replace(self.path)
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise OSError(f"설정 파일을 다시 읽을 수 없습니다: {exc}") from exc
+        if saved != expected:
+            raise OSError("설정 파일의 저장 내용이 입력값과 일치하지 않습니다.")

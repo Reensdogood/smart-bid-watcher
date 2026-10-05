@@ -55,6 +55,11 @@ class Storage:
             ).fetchone()
         return row is not None
 
+    def has_notices(self) -> bool:
+        with self._connect() as connection:
+            row = connection.execute("SELECT 1 FROM notices LIMIT 1").fetchone()
+        return row is not None
+
     def save_notice(self, notice: Notice, status: str = "pending") -> bool:
         with self._connect() as connection:
             cursor = connection.execute(
@@ -98,6 +103,45 @@ class Storage:
                 WHERE notification_status = 'pending'
                 """
             )
+
+    def recover_misclassified_baselines(self) -> int:
+        """Requeue notices hidden by the pre-1.5 filter-baseline bug once.
+
+        A bad baseline reset could silence a notice discovered after notifications
+        had already been working.  The latest successfully sent row gives us a
+        conservative boundary: only baseline rows discovered after it are
+        recovered, so a genuine first-install baseline is not replayed.
+        """
+        migration_key = "baseline_recovery_v1_5"
+        with self._connect() as connection:
+            already_done = connection.execute(
+                "SELECT 1 FROM metadata WHERE key = ?", (migration_key,)
+            ).fetchone()
+            if already_done:
+                return 0
+            latest_sent = connection.execute(
+                """
+                SELECT MAX(first_seen_at) AS first_seen_at
+                FROM notices WHERE notification_status = 'sent'
+                """
+            ).fetchone()["first_seen_at"]
+            recovered = 0
+            if latest_sent:
+                cursor = connection.execute(
+                    """
+                    UPDATE notices
+                    SET notification_status = 'pending', notification_error = ''
+                    WHERE notification_status = 'baseline'
+                      AND first_seen_at > ?
+                    """,
+                    (latest_sent,),
+                )
+                recovered = cursor.rowcount
+            connection.execute(
+                "INSERT INTO metadata(key, value) VALUES (?, ?)",
+                (migration_key, str(recovered)),
+            )
+        return recovered
 
     def pending_notices(self, limit: int = 20) -> list[Notice]:
         with self._connect() as connection:

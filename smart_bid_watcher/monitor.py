@@ -135,16 +135,23 @@ class MonitorWorker(QObject):
         signature = hashlib.sha256(
             json.dumps(signature_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
-        baseline = storage.get_meta("baseline_signature") != signature
+        # Only a genuinely new installation gets a silent first baseline.  Older
+        # versions also reset the baseline when filters changed or when metadata
+        # was introduced during an upgrade, which could hide real new notices.
+        baseline_initialized = bool(storage.get_meta("baseline_initialized")) or bool(
+            storage.get_meta("baseline_signature")
+        )
+        baseline = not baseline_initialized and not storage.has_notices()
         new_notices: list[Notice] = []
         for notice in matched:
             if storage.save_notice(notice, status="baseline" if baseline else "pending"):
                 if not baseline:
                     new_notices.append(notice)
         if baseline:
-            storage.mark_all_pending_as_baseline()
-            storage.set_meta("baseline_signature", signature)
-        elif self.config.ntfy_enabled:
+            storage.set_meta("baseline_initialized", "1")
+        storage.set_meta("baseline_signature", signature)
+        storage.recover_misclassified_baselines()
+        if not baseline and self.config.ntfy_enabled:
             notifier = NtfyNotifier(self.config.ntfy_server_url, self.config.ntfy_topic)
             for notice in storage.pending_notices():
                 try:
