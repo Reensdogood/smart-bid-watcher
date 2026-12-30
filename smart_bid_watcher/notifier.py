@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 import requests
 
 from .models import Notice
+from .tls import secure_request
 
 
 class NtfyError(RuntimeError):
@@ -40,7 +41,8 @@ class NtfyNotifier:
         if notice.url:
             payload["click"] = notice.url
         try:
-            response = requests.post(
+            response = secure_request(
+                requests.post,
                 self.server_url,
                 json=payload,
                 timeout=self.timeout,

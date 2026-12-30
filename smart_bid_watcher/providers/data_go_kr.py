@@ -7,6 +7,7 @@ from urllib.parse import unquote
 import requests
 
 from ..models import Notice
+from ..tls import secure_request
 from .base import ProcurementProvider
 
 
@@ -46,7 +47,10 @@ class DataGoKrListProvider(ProcurementProvider):
     ) -> list[Notice]:
         page = 1
         results: list[Notice] = []
-        while page <= 10:
+        received = 0
+        while True:
+            if getattr(self, "cancelled", lambda: False)():
+                raise InterruptedError()
             params = {
                 "ServiceKey": self.service_key,
                 "pageNo": page,
@@ -55,13 +59,14 @@ class DataGoKrListProvider(ProcurementProvider):
                 **self.query_params(start, end),
             }
             try:
-                response = self.session.get(
+                response = secure_request(
+                    self.session.get,
                     f"{self.base_url}/{endpoint}", params=params, timeout=self.timeout
                 )
                 response.raise_for_status()
                 payload = response.json()
             except (requests.RequestException, ValueError) as exc:
-                raise DataGoKrError(f"API 연결 실패: {exc}") from exc
+                raise DataGoKrError(f"API 연결 실패: {type(exc).__name__}") from exc
             body = self.extract_body(payload)
             items = body.get("items") or []
             if isinstance(items, dict):
@@ -73,8 +78,11 @@ class DataGoKrListProvider(ProcurementProvider):
                 if notice.notice_id:
                     results.append(notice)
             total = int(body.get("totalCount") or len(items))
-            if page * 100 >= total or not items:
+            received += len(items)
+            if received >= total:
                 break
+            if not items or int(body.get("pageNo") or page) != page:
+                raise DataGoKrError("조회 페이지 누락")
             page += 1
         return results
 
@@ -85,7 +93,9 @@ class DataGoKrListProvider(ProcurementProvider):
         code = str(header.get("resultCode", "00"))
         if code not in {"00", "0"}:
             raise DataGoKrError(header.get("resultMsg") or f"API 오류({code})")
-        return response.get("body", {})
+        if not isinstance(response.get("body"), dict):
+            raise DataGoKrError("조회 결과 본문 누락")
+        return response["body"]
 
     @abstractmethod
     def query_params(self, start: datetime, end: datetime) -> dict:

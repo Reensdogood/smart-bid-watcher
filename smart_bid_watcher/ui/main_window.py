@@ -293,6 +293,9 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(_app_icon(), self)
         self.tray.setToolTip("Smart Bid Watcher")
         menu = QMenu()
+        self.health_action = menu.addAction("")
+        self.health_action.setEnabled(False)
+        self._health()
         show_action = QAction("Smart Bid Watcher 열기", self)
         start_action = QAction("모니터링 시작", self)
         stop_action = QAction("모니터링 중지", self)
@@ -500,8 +503,19 @@ class MainWindow(QMainWindow):
             return
         QMessageBox.information(self, "발송 완료", "ntfy 앱에서 구독 토픽을 확인해 주세요.")
 
+    def _health(self, warn=False):
+        count = int(self.storage.get_meta("failures", "0"))
+        last = self.storage.get_meta("last_ok", "기록 없음").replace("T", " ")
+        text = f"마지막 정상 조회 {last} · 연속 실패 {count}회"
+        self.last_check_label.setText(text)
+        self.health_action.setText(text)
+        if warn and count >= 3 and (count == 3 or count % 10 == 0):
+            self.tray.showMessage("나라장터 조회 장애", text, QSystemTrayIcon.Warning, 10000)
+            return True
+        return False
+
     def _on_result(self, result: CheckResult) -> None:
-        self.last_check_label.setText(result.checked_at.strftime("마지막 확인  %Y-%m-%d %H:%M:%S"))
+        warned = self._health(True)
         self.tray.setToolTip(
             result.checked_at.strftime(
                 f"Smart Bid Watcher · 모니터링 중 · 마지막 확인 %H:%M:%S"
@@ -522,19 +536,19 @@ class MainWindow(QMainWindow):
             )
         if result.errors:
             message += f" · 일부 조회 실패 {len(result.errors)}건"
-            self.tray.showMessage(
-                "Smart Bid Watcher 일부 조회 실패",
-                "\n".join(result.errors[:3]),
-                QSystemTrayIcon.Warning,
-                7000,
-            )
+            if not warned:
+                self.tray.showMessage(
+                    "Smart Bid Watcher 일부 조회 실패",
+                    "\n".join(result.errors[:3]), QSystemTrayIcon.Warning, 7000,
+                )
         self._set_status(message)
         self._load_recent_notices()
 
     def _on_error(self, message: str) -> None:
         self._set_status("확인 실패")
         self.tray.setToolTip("Smart Bid Watcher · 모니터링 중 · 최근 확인 실패")
-        self.tray.showMessage("Smart Bid Watcher", message, QSystemTrayIcon.Warning, 6000)
+        if not self._health(True):
+            self.tray.showMessage("Smart Bid Watcher", message, QSystemTrayIcon.Warning, 6000)
         if self.isVisible():
             QMessageBox.warning(self, "확인 실패", message)
 

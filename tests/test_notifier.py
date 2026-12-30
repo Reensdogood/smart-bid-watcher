@@ -1,4 +1,5 @@
 import requests
+import pytest
 
 from smart_bid_watcher.models import Notice
 from smart_bid_watcher.notifier import NtfyError, NtfyNotifier
@@ -11,10 +12,16 @@ class FakeResponse:
         return None
 
 
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+
 def test_ntfy_send_uses_json_payload_for_korean_text(monkeypatch):
     captured = {}
 
-    def fake_post(url, json, timeout):
+    def fake_post(url, json, timeout, verify):
+        assert verify.endswith("cacert.pem")
         captured.update(url=url, json=json, timeout=timeout)
         return FakeResponse()
 

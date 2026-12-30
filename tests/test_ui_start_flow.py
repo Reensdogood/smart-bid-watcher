@@ -50,6 +50,17 @@ def test_launch_always_shows_settings_without_starting(monkeypatch, tmp_path, qa
     dispose_window(window, qapp)
 
 
+def test_warning(monkeypatch, tmp_path, qapp):
+    window = prepare_window(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(window.tray, "showMessage", lambda *args: calls.append(args))
+    window.storage.set_meta("failures", "3")
+    window._on_error("test")
+    assert "연속 실패 3회" in calls[0][1]
+    assert window.health_action.text() == window.last_check_label.text()
+    dispose_window(window, qapp)
+
+
 def test_password_mask_contains_the_real_saved_key(monkeypatch, tmp_path, qapp):
     window = prepare_window(monkeypatch, tmp_path)
 

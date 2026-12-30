@@ -62,6 +62,10 @@ class MonitorWorker(QObject):
                         continue
                 try:
                     self.result.emit(self._check_once())
+                except InterruptedError:
+                    if self._stop_event.is_set():
+                        break
+                    self.failed.emit("조회 중단")
                 except Exception as exc:  # boundary: provider/network/storage
                     self.failed.emit(str(exc))
                 if self.run_once:
@@ -76,11 +80,34 @@ class MonitorWorker(QObject):
         self._stop_event.set()
 
     def _check_once(self) -> CheckResult:
+        storage = Storage()
+        try:
+            result = self._query(storage)
+        except InterruptedError:
+            raise
+        except Exception:
+            storage.set_meta("failures", str(int(storage.get_meta("failures", "0")) + 1))
+            raise
+        if result.errors:
+            storage.set_meta("failures", str(int(storage.get_meta("failures", "0")) + 1))
+        else:
+            storage.set_meta("last_ok", result.checked_at.isoformat(timespec="seconds"))
+            storage.set_meta("failures", "0")
+        return result
+
+    def _query(self, storage) -> CheckResult:
         if not self.config.notice_types:
             raise RuntimeError("조회 대상을 하나 이상 선택해 주세요.")
         self.status.emit("나라장터 데이터를 확인하는 중…")
         now = datetime.now()
-        storage = Storage()
+        completed = []
+        previous = storage.get_meta("legacy_start")
+        if not previous:
+            rows = storage.recent_notices(1)
+            # v1.5 recorded first_seen_at in UTC, but no successful poll time.
+            previous = (datetime.fromisoformat(rows[0]["first_seen_at"]) + timedelta(hours=9)
+                        if rows else now).isoformat()
+            storage.set_meta("legacy_start", previous)
         provider_types = {
             "bid_notice": G2BProvider,
             "order_plan": OrderPlanProvider,
@@ -104,18 +131,37 @@ class MonitorWorker(QObject):
                 )
                 continue
             provider = provider_class(api_key)
+            provider.cancelled = self._stop_event.is_set
+            key = "checked_" + notice_type
+            cursor = datetime.fromisoformat(storage.get_meta(key, previous))
+            window = timedelta(days=7)
+            # Keep the full lookback for manual checks and the first automatic
+            # check in each session. Overlap subsequent polls for late postings.
+            hours = (2 if storage.get_meta("full_" + key) == str(now.date())
+                     and not self.run_once else self.config.lookback_hours)
+            start = min(now - timedelta(hours=hours), cursor - timedelta(minutes=5))
+            before = len(provider_errors)
+            end = now
             try:
-                fetched.extend(
-                    provider.fetch(now - timedelta(hours=self.config.lookback_hours), now)
-                )
-                provider_errors.extend(
-                    f"{type_labels[notice_type]} {error}"
-                    for error in getattr(provider, "last_errors", [])
-                )
+                while end > start:
+                    if self._stop_event.is_set():
+                        raise InterruptedError()
+                    begin = max(start, end - window)
+                    fetched.extend(provider.fetch(begin, end))
+                    provider_errors.extend(
+                        f"{type_labels[notice_type]} {error}"
+                        for error in getattr(provider, "last_errors", [])
+                    )
+                    end = begin
+                if len(provider_errors) == before:
+                    completed.append(key)
+            except InterruptedError:
+                raise
             except Exception as exc:
                 provider_errors.append(f"{type_labels.get(notice_type, notice_type)}: {exc}")
         if not fetched and provider_errors:
             raise RuntimeError(" / ".join(provider_errors))
+        fetched = list({(n.source, n.notice_id): n for n in fetched}.values())
         matched = [
             candidate
             for notice in fetched
@@ -151,6 +197,9 @@ class MonitorWorker(QObject):
             storage.set_meta("baseline_initialized", "1")
         storage.set_meta("baseline_signature", signature)
         storage.recover_misclassified_baselines()
+        for key in completed:
+            storage.set_meta(key, now.isoformat())
+            storage.set_meta("full_" + key, str(now.date()))
         if not baseline and self.config.ntfy_enabled:
             notifier = NtfyNotifier(self.config.ntfy_server_url, self.config.ntfy_topic)
             for notice in storage.pending_notices():
